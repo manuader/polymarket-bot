@@ -8,7 +8,7 @@ from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import get_session
-from db.models import Signal, Market, Wallet
+from db.models import Signal, Market, Wallet, Trade
 
 router = APIRouter(prefix="/api/signals", tags=["signals"])
 
@@ -67,8 +67,11 @@ async def list_signals(
             "score": s.score,
             "direction": s.direction,
             "confidence": s.confidence,
+            "insider_score": s.insider_score,
+            "insider_confidence": s.insider_confidence,
+            "profitability_score": s.profitability_score,
+            "profitability_confidence": s.profitability_confidence,
             "recommendation": s.recommendation,
-            "analysis": s.analysis,
             "total_suspicious_volume": s.total_suspicious_volume,
             "market_price_at_detection": s.market_price_at_detection,
             "detected_at": s.detected_at.isoformat() if s.detected_at else None,
@@ -83,35 +86,85 @@ async def signal_detail(
     signal_id: int,
     session: AsyncSession = Depends(get_session),
 ):
-    """Detailed view of a single signal."""
+    """Detailed view of a single signal with wallets, trades, and market data."""
     result = await session.execute(
         select(Signal).where(Signal.id == signal_id)
     )
     s = result.scalar_one_or_none()
     if not s:
-        from fastapi import HTTPException
         raise HTTPException(404, "Signal not found")
 
+    # Full market data
     market_result = await session.execute(
         select(Market).where(Market.condition_id == s.market_id)
     )
     market = market_result.scalar_one_or_none()
+    market_data = None
+    if market:
+        market_data = {
+            "condition_id": market.condition_id,
+            "question": market.question,
+            "category": market.category,
+            "end_date": market.end_date.isoformat() if market.end_date else None,
+            "slug": market.slug,
+            "outcome_prices": market.outcome_prices,
+            "volume": market.volume,
+            "liquidity": market.liquidity,
+            "active": market.active,
+            "image": market.image,
+        }
+
+    # Wallet details
+    wallets_data = []
+    if s.trigger_wallets:
+        for addr in s.trigger_wallets:
+            w_result = await session.execute(select(Wallet).where(Wallet.address == addr))
+            w = w_result.scalar_one_or_none()
+            if w:
+                wallets_data.append({
+                    "address": w.address,
+                    "first_seen": w.first_seen.isoformat() if w.first_seen else None,
+                    "total_trades": w.total_trades,
+                    "total_volume": w.total_volume,
+                    "markets_traded": w.markets_traded,
+                    "win_rate": w.win_rate,
+                    "avg_trade_size": w.avg_trade_size,
+                })
+            else:
+                wallets_data.append({"address": addr})
+
+    # Trigger trade details
+    trades_data = []
+    if s.trigger_trade_ids:
+        for tid in s.trigger_trade_ids:
+            t_result = await session.execute(select(Trade).where(Trade.id == tid))
+            t = t_result.scalar_one_or_none()
+            if t:
+                trades_data.append({
+                    "id": t.id,
+                    "price": t.price,
+                    "size": t.size,
+                    "usd_value": round(t.usd_value, 2),
+                    "side": t.side,
+                    "outcome": t.outcome,
+                    "timestamp": t.timestamp.isoformat() if t.timestamp else None,
+                    "taker_address": t.taker_address,
+                })
 
     return {
         "id": s.id,
         "market_id": s.market_id,
-        "market_question": market.question if market else "",
-        "market_category": market.category if market else "",
-        "market_end_date": market.end_date.isoformat() if market and market.end_date else None,
-        "market_slug": market.slug if market else "",
         "signal_type": s.signal_type,
+        "rules_triggered": s.signal_type.split("+") if s.signal_type else [],
         "score": s.score,
         "direction": s.direction,
         "confidence": s.confidence,
+        "insider_score": s.insider_score,
+        "insider_confidence": s.insider_confidence,
+        "profitability_score": s.profitability_score,
+        "profitability_confidence": s.profitability_confidence,
         "recommendation": s.recommendation,
         "analysis": s.analysis,
-        "trigger_wallets": s.trigger_wallets,
-        "trigger_trade_ids": s.trigger_trade_ids,
         "total_suspicious_volume": s.total_suspicious_volume,
         "market_price_at_detection": s.market_price_at_detection,
         "time_to_resolution": str(s.time_to_resolution) if s.time_to_resolution else None,
@@ -119,6 +172,9 @@ async def signal_detail(
         "key_findings": s.key_findings,
         "detected_at": s.detected_at.isoformat() if s.detected_at else None,
         "status": s.status,
+        "market": market_data,
+        "wallets": wallets_data,
+        "trades": trades_data,
     }
 
 
@@ -198,10 +254,14 @@ async def retry_ai_analysis(
     # Recompute composite score with AI result
     score, confidence, recommendation = compute_composite_score(hits, ai_result)
 
-    # Update signal
+    # Update signal with dual scores
     signal.score = score
     signal.confidence = confidence
     signal.recommendation = recommendation
+    signal.insider_score = ai_result.get("insider_score")
+    signal.insider_confidence = ai_result.get("insider_confidence")
+    signal.profitability_score = ai_result.get("profitability_score")
+    signal.profitability_confidence = ai_result.get("profitability_confidence")
     signal.analysis = ai_result.get("investigation_report", ai_result.get("reasoning", ""))
     signal.key_findings = ai_result.get("key_findings", [])
     event = ai_result.get("upcoming_event")
@@ -213,8 +273,10 @@ async def retry_ai_analysis(
 
     await session.commit()
 
-    # Open paper trade if score is high enough
-    if signal.score >= settings.min_score_to_trade:
+    # Open paper trade if either score qualifies
+    insider_ok = (signal.insider_score or 0) >= 7 and (signal.insider_confidence or 0) >= 0.5
+    profit_ok = (signal.profitability_score or 0) >= 7 and (signal.profitability_confidence or 0) >= 0.5
+    if insider_ok or profit_ok:
         from trading.paper_engine import process_signal
         await process_signal(signal)
 

@@ -15,13 +15,16 @@ function statusBadge(status) {
   return map[status] || map.active;
 }
 
-export default function SignalCard({ signal }) {
+export default function SignalCard({ signal, onClick }) {
   const timeAgo = signal.detected_at
     ? new Date(signal.detected_at).toLocaleString()
     : "";
 
   return (
-    <div className="bg-gray-900 border border-gray-800 rounded-lg p-4 hover:border-gray-700 transition-colors">
+    <div
+      className="bg-gray-900 border border-gray-800 rounded-lg p-4 hover:border-gray-600 transition-colors cursor-pointer"
+      onClick={() => onClick?.(signal.id)}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="flex-1 min-w-0">
           <div className="text-sm font-medium text-gray-100 truncate">
@@ -49,7 +52,7 @@ export default function SignalCard({ signal }) {
         </div>
       </div>
 
-      <div className="flex items-center gap-4 mt-3 text-xs text-gray-500">
+      <div className="flex items-center gap-4 mt-3 text-xs text-gray-500 flex-wrap">
         <span>
           Direction:{" "}
           <span className={signal.direction === "YES" ? "text-emerald-400" : "text-red-400"}>
@@ -59,8 +62,11 @@ export default function SignalCard({ signal }) {
         {signal.total_suspicious_volume > 0 && (
           <span>Vol: ${signal.total_suspicious_volume?.toLocaleString()}</span>
         )}
-        {signal.confidence && (
-          <span>Conf: {(signal.confidence * 100).toFixed(0)}%</span>
+        {signal.insider_score != null && (
+          <span>Insider: <span className="text-gray-300">{signal.insider_score}/10</span></span>
+        )}
+        {signal.profitability_score != null && (
+          <span>Profit: <span className="text-gray-300">{signal.profitability_score}/10</span></span>
         )}
         <span className="ml-auto">{timeAgo}</span>
       </div>

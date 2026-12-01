@@ -55,10 +55,23 @@ async def open_position(signal: Signal, market: Market) -> PaperTrade | None:
 
     # Category concentration check
     category = market.category or "unknown"
-    confidence = signal.confidence or 0.5
+
+    # Use the best of the two individual AI scores for sizing
+    effective_score = signal.score
+    if signal.insider_score is not None and signal.profitability_score is not None:
+        effective_score = max(signal.insider_score, signal.profitability_score)
+    elif signal.insider_score is not None:
+        effective_score = signal.insider_score
+    elif signal.profitability_score is not None:
+        effective_score = signal.profitability_score
+
+    effective_confidence = signal.confidence or 0.5
+    if signal.insider_confidence is not None and signal.profitability_confidence is not None:
+        effective_confidence = max(signal.insider_confidence, signal.profitability_confidence)
+
     usd_amount = await calculate_position_size(
-        score=signal.score,
-        confidence=confidence,
+        score=effective_score,
+        confidence=effective_confidence,
         portfolio_value=portfolio["total_value"],
         entry_price=signal.market_price_at_detection or 0.5,
     )
@@ -303,7 +316,11 @@ async def check_exit_conditions(trade: PaperTrade):
 
 async def process_signal(signal: Signal):
     """Attempt to open a paper trade from a new signal."""
-    if signal.score < settings.min_score_to_trade:
+    # Dual-score gate: need either strong insider or profitability signal
+    insider_ok = (signal.insider_score or 0) >= 7
+    profit_ok = (signal.profitability_score or 0) >= 7
+    composite_ok = signal.score >= settings.min_score_to_trade
+    if not (insider_ok or profit_ok or composite_ok):
         return
 
     async with async_session() as session:

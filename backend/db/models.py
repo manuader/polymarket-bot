@@ -131,7 +131,11 @@ class Signal(Base):
     signal_type = Column(String, nullable=False)
     score = Column(Integer, CheckConstraint("score BETWEEN 1 AND 10"))
     direction = Column(String)                   # YES or NO
-    confidence = Column(Float)                   # 0.0 - 1.0
+    confidence = Column(Float)                   # 0.0 - 1.0 (composite)
+    insider_score = Column(Integer)              # AI insider trading score 1-10
+    insider_confidence = Column(Float)           # AI insider confidence 0.0-1.0
+    profitability_score = Column(Integer)        # AI profitability score 1-10
+    profitability_confidence = Column(Float)     # AI profitability confidence 0.0-1.0
     analysis = Column(Text)
     trigger_wallets = Column(ARRAY(String))
     trigger_trade_ids = Column(ARRAY(Integer))

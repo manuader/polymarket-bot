@@ -1,11 +1,13 @@
 import { useState, useEffect } from "react";
 import SignalCard from "../components/SignalCard";
+import SignalDetailModal from "../components/SignalDetailModal";
 
 export default function Signals() {
   const [signals, setSignals] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState({ score_min: "", status: "", category: "" });
+  const [selectedSignalId, setSelectedSignalId] = useState(null);
   const [page, setPage] = useState(0);
   const limit = 20;
 
@@ -72,7 +74,7 @@ export default function Signals() {
       ) : (
         <div className="space-y-2">
           {signals.map((s) => (
-            <SignalCard key={s.id} signal={s} />
+            <SignalCard key={s.id} signal={s} onClick={setSelectedSignalId} />
           ))}
           {signals.length === 0 && (
             <div className="text-gray-500 py-8 text-center">No signals match filters</div>
@@ -101,6 +103,13 @@ export default function Signals() {
             Next
           </button>
         </div>
+      )}
+
+      {selectedSignalId && (
+        <SignalDetailModal
+          signalId={selectedSignalId}
+          onClose={() => setSelectedSignalId(null)}
+        />
       )}
     </div>
   );

@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import PortfolioSummary from "../components/PortfolioSummary";
 import EquityCurve from "../components/EquityCurve";
 import SignalCard from "../components/SignalCard";
+import SignalDetailModal from "../components/SignalDetailModal";
 import TradeTable from "../components/TradeTable";
 import ActivityFeed from "../components/ActivityFeed";
 import useWebSocket from "../hooks/useWebSocket";
@@ -16,7 +17,27 @@ export default function Dashboard() {
   const [activity, setActivity] = useState([]);
   const [botStats, setBotStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [selectedSignalId, setSelectedSignalId] = useState(null);
+  const [resetting, setResetting] = useState(false);
   const { lastMessage } = useWebSocket();
+
+  async function handleResetPortfolio() {
+    if (!window.confirm("Reset portfolio to $100k? Open positions will be closed.")) return;
+    setResetting(true);
+    try {
+      const res = await fetch(`${API}/reset-portfolio`, { method: "POST" });
+      const data = await res.json();
+      if (data.status === "ok") {
+        await fetchAll();
+      } else {
+        alert("Reset failed: " + JSON.stringify(data));
+      }
+    } catch (err) {
+      alert("Reset error: " + err.message);
+    } finally {
+      setResetting(false);
+    }
+  }
 
   async function fetchAll() {
     try {
@@ -60,7 +81,16 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
-      <PortfolioSummary data={summary} />
+      <div className="flex items-center justify-between">
+        <div className="flex-1"><PortfolioSummary data={summary} /></div>
+        <button
+          onClick={handleResetPortfolio}
+          disabled={resetting}
+          className="ml-4 px-4 py-2 bg-red-600 hover:bg-red-500 disabled:bg-gray-700 text-white rounded text-sm font-medium transition-colors shrink-0"
+        >
+          {resetting ? "Resetting..." : "Reset Portfolio ($100k)"}
+        </button>
+      </div>
 
       <div className="bg-gray-900 border border-gray-800 rounded-lg p-4">
         <h2 className="text-sm font-medium text-gray-400 mb-3">Equity Curve</h2>
@@ -78,7 +108,7 @@ export default function Dashboard() {
               <div className="text-gray-500 text-sm py-4 text-center">No active signals</div>
             )}
             {signals.slice(0, 10).map((s) => (
-              <SignalCard key={s.id} signal={s} />
+              <SignalCard key={s.id} signal={s} onClick={setSelectedSignalId} />
             ))}
           </div>
         </div>
@@ -104,6 +134,13 @@ export default function Dashboard() {
         <h2 className="text-sm font-medium text-gray-400 mb-3">Bot Activity</h2>
         <ActivityFeed events={activity} stats={botStats} />
       </div>
+
+      {selectedSignalId && (
+        <SignalDetailModal
+          signalId={selectedSignalId}
+          onClose={() => setSelectedSignalId(null)}
+        />
+      )}
     </div>
   );
 }

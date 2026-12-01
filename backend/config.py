@@ -11,11 +11,11 @@ class Settings(BaseSettings):
 
     # Detection thresholds
     min_trade_usd: float = 10_000
-    min_score_to_trade: int = 5
+    min_score_to_trade: int = 7
     max_ai_calls_per_day: int = 50
 
     # Paper trading
-    initial_balance: float = 10_000
+    initial_balance: float = 100_000
     max_position_pct: float = 20
     max_positions: int = 10
     stop_loss_pct_high: float = 30  # for scores >= 8

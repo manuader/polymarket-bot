@@ -139,9 +139,9 @@ def build_prompt(hits: list[RuleHit], market: Market, wallets: list[Wallet]) -> 
 
 ## Your Task
 
-You must conduct a thorough investigation to determine whether this trade is likely insider trading. Follow these steps:
+You must conduct a thorough investigation. Follow these steps:
 
-1. **Search the web** for recent news and information about this market's event:
+1. **Search the web** for recent news about this market's event:
    - Is there an upcoming announcement, decision, or scheduled event?
    - Have there been any leaks, rumors, or insider information reported?
    - Are there recent news articles that would explain this trade?
@@ -151,16 +151,23 @@ You must conduct a thorough investigation to determine whether this trade is lik
    - Does the wallet behavior match known insider trading patterns (new account, large concentrated bet, timing)?
    - Is the bet size unusual relative to the market's liquidity?
    - Does public information justify this trade, or does it suggest non-public knowledge?
-   - Is this just a normal whale/sophisticated trader making a rational bet?
 
-3. **Write an investigation report** and respond in this exact JSON format (no markdown, no backticks):
+3. **Assess profitability** independently of insider trading:
+   - Regardless of whether this is insider trading, would following this trade be profitable?
+   - Consider: market fundamentals, timing, risk/reward ratio, time to resolution
+   - Is the market price offering good value? Is the implied probability reasonable?
+   - What is the expected return if you follow this trade?
+
+4. **Write an investigation report** and respond in this exact JSON format (no markdown, no backticks):
 
 {{
   "insider_score": <1-10>,
-  "confidence": <0.0-1.0>,
+  "insider_confidence": <0.0-1.0>,
+  "profitability_score": <1-10>,
+  "profitability_confidence": <0.0-1.0>,
   "likely_direction": "YES" | "NO",
-  "investigation_report": "<DETAILED multi-paragraph report. Explain: (1) What you searched for and what you found. (2) Whether news/events justify the trade. (3) Analysis of the wallet behavior. (4) Your conclusion on whether this is insider trading and why.>",
-  "reasoning": "<1-2 sentence summary of your conclusion>",
+  "investigation_report": "<DETAILED multi-paragraph report. Explain: (1) What you searched for and found. (2) Whether news/events justify the trade. (3) Wallet behavior analysis. (4) Profitability assessment. (5) Your conclusion.>",
+  "reasoning": "<1-2 sentence summary>",
   "key_findings": ["<finding 1>", "<finding 2>", "<finding 3>"],
   "upcoming_event": "<description of relevant event if found>" | null,
   "upcoming_event_date": "<date if found>" | null,
@@ -168,21 +175,27 @@ You must conduct a thorough investigation to determine whether this trade is lik
   "recommendation": "STRONG_BUY" | "BUY" | "HOLD" | "SKIP"
 }}
 
-IMPORTANT scoring criteria:
+INSIDER TRADING scoring (insider_score):
 - 1-3: Normal whale/sophisticated trader. Public info justifies the trade. NOT insider trading.
 - 4-5: Somewhat suspicious but insufficient evidence. Could be a smart trader.
 - 6-7: Highly suspicious. Multiple indicators align. Likely insider trading.
 - 8-10: Near-certain insider trading. New account + large amount + pre-announcement timing + NO justifying public news.
 
-IMPORTANT recommendation criteria:
-- STRONG_BUY: Score 8-10. Very high confidence this is insider trading. Worth following.
-- BUY: Score 6-7. Likely insider trading. Moderate confidence.
-- HOLD: Score 4-5. Suspicious but not enough to trade on.
-- SKIP: Score 1-3. Not insider trading. Normal market activity.
+PROFITABILITY scoring (profitability_score):
+- 1-3: Poor trade. Bad risk/reward, overpriced, or likely to lose money.
+- 4-5: Mediocre. Might break even. Not worth the capital risk.
+- 6-7: Good trade. Favorable risk/reward. Likely profitable.
+- 8-10: Excellent trade. Strong conviction, great risk/reward. Very likely profitable.
 
-Be skeptical. Most large trades are NOT insider trading. Only recommend BUY/STRONG_BUY when you have strong evidence. 
-We are only interested in trades that will finish in a short period of time (30 days tops). If the trade finishes after 30 days DO NOT conduct the investigation. It is important to save tokens and ai costs.
-The shorter the time frame, the more suspicius (most insider trading happens in short time frames [1 minute, 15 minutes, 1 hour, 1 day])"""
+RECOMMENDATION criteria (combines both scores):
+- STRONG_BUY: Either insider_score 8-10 OR profitability_score 8-10. Very high conviction.
+- BUY: Either insider_score 6-7 OR profitability_score 7+. Worth following.
+- HOLD: Scores 4-5. Suspicious but not enough to trade on.
+- SKIP: Both scores 1-3. Not interesting.
+
+Be skeptical. Most large trades are NOT insider trading. Only recommend BUY/STRONG_BUY when you have strong evidence.
+We are only interested in trades that resolve within 30 days. If resolution is >30 days, do NOT conduct the investigation — just return insider_score=1, profitability_score=1, recommendation=SKIP with a brief explanation.
+The shorter the time frame, the more suspicious (insider trading typically happens minutes to days before resolution)."""
 
 
 async def analyze_with_ai(
@@ -275,14 +288,19 @@ async def analyze_with_ai(
         result = json.loads(text)
 
         # Validate
-        required = ["insider_score", "confidence", "likely_direction", "reasoning", "recommendation"]
+        required = ["insider_score", "likely_direction", "reasoning", "recommendation"]
         for field in required:
             if field not in result:
                 log.error("ai_response_missing_field", field=field)
                 return None
 
+        # Clamp and normalize scores
         result["insider_score"] = max(1, min(10, int(result["insider_score"])))
-        result["confidence"] = max(0.0, min(1.0, float(result["confidence"])))
+        result["insider_confidence"] = max(0.0, min(1.0, float(result.get("insider_confidence", result.get("confidence", 0.5)))))
+        result["profitability_score"] = max(1, min(10, int(result.get("profitability_score", max(1, result["insider_score"] - 1)))))
+        result["profitability_confidence"] = max(0.0, min(1.0, float(result.get("profitability_confidence", result["insider_confidence"]))))
+        # Legacy field for backward compat
+        result["confidence"] = max(result["insider_confidence"], result["profitability_confidence"])
 
         # Cache
         await save_cache(market.condition_id, result)
@@ -291,10 +309,11 @@ async def analyze_with_ai(
         report = result.get("investigation_report", result.get("reasoning", ""))
         cost = (input_tokens * 3 + output_tokens * 15) / 1_000_000
 
+        best_score = max(result["insider_score"], result["profitability_score"])
         await log_activity(
             event_type="ai_analysis",
-            severity="alert" if result["insider_score"] >= 7 else "info",
-            title=f"AI investigation: {market.question[:60] if market.question else ''} — Score {result['insider_score']}/10",
+            severity="alert" if best_score >= 7 else "info",
+            title=f"AI investigation: {market.question[:60] if market.question else ''} — Insider {result['insider_score']}/10, Profit {result['profitability_score']}/10",
             detail=report,
             market_id=market.condition_id,
             metadata={
@@ -304,7 +323,9 @@ async def analyze_with_ai(
                 "cost_usd": round(cost, 4),
                 "daily_calls": _daily_calls["count"],
                 "insider_score": result["insider_score"],
-                "confidence": result["confidence"],
+                "insider_confidence": result["insider_confidence"],
+                "profitability_score": result["profitability_score"],
+                "profitability_confidence": result["profitability_confidence"],
                 "recommendation": result["recommendation"],
                 "key_findings": result.get("key_findings", []),
                 "news_justification": result.get("news_justification"),
@@ -315,8 +336,8 @@ async def analyze_with_ai(
         log.info(
             "ai_analysis_complete",
             market=market.condition_id[:12],
-            score=result["insider_score"],
-            confidence=result["confidence"],
+            insider=result["insider_score"],
+            profitability=result["profitability_score"],
             recommendation=result["recommendation"],
             cost=f"${cost:.4f}",
         )

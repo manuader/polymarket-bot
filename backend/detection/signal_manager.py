@@ -55,14 +55,19 @@ def compute_composite_score(
     recommendation = "HOLD"
 
     if ai_result:
-        ai_score = ai_result.get("insider_score", 5)
-        ai_confidence = ai_result.get("confidence", 0.5)
+        ai_insider = ai_result.get("insider_score", 5)
+        ai_profit = ai_result.get("profitability_score", 5)
+        ai_insider_conf = ai_result.get("insider_confidence", ai_result.get("confidence", 0.5))
+        ai_profit_conf = ai_result.get("profitability_confidence", ai_insider_conf)
         ai_rec = ai_result.get("recommendation", "HOLD")
 
+        # Use the higher of the two AI scores as primary driver
+        best_ai_score = max(ai_insider, ai_profit)
+
         # Blend heuristic and AI scores
-        if ai_score > base_score:
+        if best_ai_score > base_score:
             base_score += 1
-        elif ai_score < base_score - 2:
+        elif best_ai_score < base_score - 2:
             base_score -= 1
 
         # AI recommendation modifiers
@@ -71,7 +76,7 @@ def compute_composite_score(
         elif ai_rec == "SKIP":
             base_score -= 2
 
-        confidence = ai_confidence
+        confidence = max(ai_insider_conf, ai_profit_conf)
         recommendation = ai_rec
 
         # If news justifies the movement, reduce score
@@ -147,7 +152,7 @@ async def create_signal(
         time_to_res = end - datetime.now(timezone.utc)
 
     # AI-derived fields
-    analysis = ai_result.get("reasoning", "") if ai_result else ""
+    analysis = ai_result.get("investigation_report", ai_result.get("reasoning", "")) if ai_result else ""
     web_context = ""
     key_findings = []
     if ai_result:
@@ -168,6 +173,10 @@ async def create_signal(
             score=score,
             direction=direction,
             confidence=confidence,
+            insider_score=ai_result.get("insider_score") if ai_result else None,
+            insider_confidence=ai_result.get("insider_confidence") if ai_result else None,
+            profitability_score=ai_result.get("profitability_score") if ai_result else None,
+            profitability_confidence=ai_result.get("profitability_confidence") if ai_result else None,
             analysis=analysis,
             trigger_wallets=all_wallets,
             trigger_trade_ids=all_trade_ids,
@@ -298,11 +307,13 @@ async def process_trade(trade: Trade) -> Signal | None:
     # Step 4: Create signal
     signal = await create_signal(hits, ai_result, market)
 
-    # Step 5: Open paper trade if score is high enough
-    # Only open paper trade if AI confirmed (ai_result is not None)
-    if signal and signal.score >= settings.min_score_to_trade and ai_result is not None:
-        from trading.paper_engine import process_signal
-        await process_signal(signal)
+    # Step 5: Open paper trade only if AI confirms with strong scores
+    if signal and ai_result is not None:
+        insider_ok = (ai_result.get("insider_score", 0) >= 7 and ai_result.get("insider_confidence", 0) >= 0.5)
+        profit_ok = (ai_result.get("profitability_score", 0) >= 7 and ai_result.get("profitability_confidence", 0) >= 0.5)
+        if insider_ok or profit_ok:
+            from trading.paper_engine import process_signal
+            await process_signal(signal)
     elif signal and ai_result is None:
         await log_activity(
             event_type="trade_skipped",

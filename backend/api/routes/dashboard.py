@@ -1,5 +1,8 @@
-"""Dashboard endpoints: portfolio summary, equity curve, active signals, open positions."""
+"""Dashboard endpoints: portfolio summary, equity curve, active signals, open positions, reset."""
 
+from datetime import datetime, timezone
+
+import sqlalchemy as sa
 from fastapi import APIRouter, Depends
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -136,3 +139,41 @@ async def open_positions_endpoint(session: AsyncSession = Depends(get_session)):
         })
 
     return out
+
+
+@router.post("/reset-portfolio")
+async def reset_portfolio(session: AsyncSession = Depends(get_session)):
+    """Reset paper trading portfolio to initial balance. Old trades stay in history."""
+    from config import get_settings
+    from db.models import ScoreBracketStats, CircuitBreakerState
+
+    settings = get_settings()
+
+    # Close any open positions with reason "portfolio_reset"
+    open_trades = (await session.execute(
+        select(PaperTrade).where(PaperTrade.status == "open")
+    )).scalars().all()
+    for t in open_trades:
+        t.status = "closed"
+        t.exit_reason = "portfolio_reset"
+        t.closed_at = datetime.now(timezone.utc)
+
+    # Clear tracking tables (DELETE is safer than TRUNCATE inside a transaction)
+    await session.execute(sa.text("DELETE FROM portfolio"))
+    await session.execute(sa.text("DELETE FROM score_bracket_stats"))
+    await session.execute(sa.text("DELETE FROM circuit_breaker_state"))
+
+    # Create fresh portfolio
+    new_port = Portfolio(
+        balance=settings.initial_balance,
+        invested=0,
+        total_value=settings.initial_balance,
+        total_pnl=0,
+        total_trades=0,
+        winning_trades=0,
+        losing_trades=0,
+    )
+    session.add(new_port)
+    await session.commit()
+
+    return {"status": "ok", "balance": settings.initial_balance}
